@@ -1,0 +1,11 @@
+sku,product_name,category,pack_size,shelf_life_days,storage_temp_min_c,storage_temp_max_c,max_time_above_threshold_hours,fefo_required,primary_supplier
+DF-1001,Whole Milk 1L,Milk,12x1L,10,1,4,2,Yes,DairyFresh Cooperative
+DF-1002,Skim Milk 1L,Milk,12x1L,10,1,4,2,Yes,DairyFresh Cooperative
+DF-1050,Greek Yogurt 500g,Yogurt,8x500g,21,1,4,4,Yes,DairyFresh Cooperative
+DF-1075,Salted Butter 200g,Butter,20x200g,60,1,6,12,No,DairyFresh Cooperative
+VM-2001,Whole Milk 1L (Value),Milk,12x1L,9,1,4,2,Yes,Valley Milk Producers
+VM-2020,Cheddar Cheese Block 400g,Cheese,10x400g,90,1,6,24,No,Valley Milk Producers
+VM-2033,Mozzarella Shredded 250g,Cheese,12x250g,45,1,5,8,Yes,Valley Milk Producers
+VM-2090,Cottage Cheese 400g,Fresh Cheese,10x400g,18,1,4,3,Yes,Valley Milk Producers
+DF-1120,Vanilla Yogurt Cups 4x100g,Yogurt,6packs,25,1,4,4,Yes,DairyFresh Cooperative
+VM-2110,Heavy Cream 500ml,Cream,12x500ml,14,1,4,2,Yes,Valley Milk Producers
