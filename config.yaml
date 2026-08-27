@@ -1,0 +1,35 @@
+# Central configuration -- swap these to move from sandbox validation to production.
+
+embedder:
+  provider: tfidf          # SANDBOX default. Set to "bge" in production.
+  model: BAAI/bge-small-en-v1.5   # used only when provider: bge
+
+retrieval:
+  use_bm25: true            # hybrid (dense + BM25, RRF fusion). false = dense-only.
+  top_k: 5
+  candidate_pool_size: 10   # candidates fetched before optional reranking cuts to top_k
+
+reranker:
+  enabled: false            # OFF BY DEFAULT -- measured to regress Hit@5 on this
+                             # corpus with the sandbox ExactMatchBoostReranker stand-in
+                             # (see EVALUATION_REPORT.md, Failure Case 3). Re-evaluate
+                             # with a real BGE cross-encoder before enabling in production;
+                             # the interface (src/retrieval.py: Reranker Protocol) is
+                             # ready either way.
+  provider: exact_match_boost   # SANDBOX default. Set to "bge_cross_encoder" in production.
+  model: BAAI/bge-reranker-base  # used only when provider: bge_cross_encoder
+
+llm:
+  provider: template        # SANDBOX default (src/generation.py: TemplateLLMClient).
+                             # Set to "anthropic" or "openai" in production; requires
+                             # ANTHROPIC_API_KEY or OPENAI_API_KEY in the environment.
+  model: null                # null = use each client's own env-var-configurable default
+
+router:
+  llm_fallback_enabled: false   # heuristic-only by default; set true + provide an
+                                  # LLM-backed fallback callable for ambiguous queries
+
+guardrails:
+  injection_scan_enabled: true
+  numeric_claim_verification_enabled: true
+  schema_aware_catalog_check_enabled: true
