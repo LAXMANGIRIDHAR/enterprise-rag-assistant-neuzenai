@@ -1,0 +1,21 @@
+# Core (used in all environments, including the sandbox this was developed in)
+pandas==2.2.2
+numpy==1.26.4
+scikit-learn==1.4.2       # TfidfEmbedder (sandbox stand-in for BGE) + cosine_similarity
+python-docx==1.1.2
+pdfplumber==0.11.4
+PyYAML==6.0.1
+pytest==8.2.2
+
+# Production retrieval (not available in the dev sandbox -- code is written and
+# interface-ready in src/retrieval.py, activate by setting config.yaml embedder.provider: bge)
+sentence-transformers==3.0.1   # BAAI/bge-small-en-v1.5 embeddings, BAAI/bge-reranker-base cross-encoder
+chromadb==0.5.5                 # vector store (DenseIndex is written to swap in a Chroma client)
+
+# Production generation (pick one; both clients are written in src/generation.py)
+anthropic==0.34.0
+openai==1.40.0
+
+# Production API (minimal FastAPI wrapper, see app.py)
+fastapi==0.111.0
+uvicorn==0.30.1
