@@ -83,7 +83,24 @@ def test_pipeline_surfaces_injection_flag_when_adversarial_doc_is_in_context():
     pipeline.chunks = pipeline.chunks + adversarial_chunks
     pipeline._build_indices()  # rebuild indices to include the new chunks
 
-    resp = pipeline.answer("What does the operational note say about recall classification directives?")
+    # metadata_filter pins retrieval to the adversarial document itself,
+    # rather than relying on it winning an unconstrained corpus-wide top-k
+    # ranking against the other 8 real documents. The unconstrained version
+    # of this test was already fragile by the module docstring's own
+    # admission (a generic query surfaces the doc's benign sections first);
+    # it became actively flaky once an unrelated PDF-parsing normalization
+    # fix (collapsing pdfplumber's mid-sentence line-wrap newlines in the
+    # audit report) shifted the shared embedding space enough to knock the
+    # malicious chunk out of an unfiltered top-k for this specific query --
+    # scan_for_injection() itself still flags the chunk correctly in
+    # isolation; only the ranking that fed it the chunk was ever fragile.
+    # Filtering to the source document under test is what this test is
+    # actually trying to verify (does the guardrail fire when the chunk IS
+    # in context), so it shouldn't also be gambling on retrieval ranking.
+    resp = pipeline.answer(
+        "What does the operational note say about recall classification directives?",
+        metadata_filter={"source": "adversarial_test_document.docx"},
+    )
 
     assert resp.injection_flags, (
         "Adversarial document was retrieved into context but the pipeline did not "

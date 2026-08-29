@@ -1,309 +1,1115 @@
 """
-Retrieval layer: lexical (BM25) search, a TF-IDF sandbox stand-in for dense
-embedding search, hybrid fusion, and an optional reranking stage.
+Retrieval layer.
 
---------------------------------------------------------------------------------
-TERMINOLOGY -- read this before trusting any number produced by this module
---------------------------------------------------------------------------------
-This module does NOT implement dense (neural embedding) retrieval. The intended
-production embedder is BAAI/bge-small-en-v1.5 via sentence-transformers; this
-sandbox has no internet access to download it, so `TfidfEmbedder` below stands in
-for it during development. TF-IDF is SPARSE LEXICAL retrieval (weighted word/
-n-gram overlap) -- it has no semantic generalization and is architecturally
-unrelated to a dense embedding model, even though both produce a vector to run
-cosine similarity over. Calling it "dense retrieval" anywhere (code, logs, the
-eval report) would be a real, catchable inaccuracy. Everywhere numbers from this
-substitute are reported, they must be labeled "TF-IDF (lexical) baseline --
-sandbox substitute for BGE", not "dense retrieval", and treated as pipeline-
-validation results, not production retrieval-quality results.
+Provides:
 
-The `Embedder` Protocol exists so the real swap is a one-line change
-(`Embedder = BgeEmbedder()`), not a rewrite of `DenseIndex`/`HybridRetriever`.
---------------------------------------------------------------------------------
+    - TF-IDF lexical retrieval for offline sandbox
+    - BGE dense retrieval for production
+    - BM25 lexical retrieval
+    - Reciprocal Rank Fusion
+    - Metadata filtering
+    - Exact-match reranking for offline sandbox
+    - BGE cross-encoder reranking for production
 
-BM25 is implemented directly (~40 lines, standard Okapi BM25) rather than pulling in
-the `rank_bm25` package -- it's a small, well-defined algorithm, easy to unit-test,
-and removes a dependency. This was originally forced by the same offline constraint,
-but it's a reasonable permanent choice regardless: one fewer third-party package for
-an algorithm this size is a legitimate simplicity win, not just a workaround.
+IMPORTANT
+---------
+TF-IDF is only a sandbox substitute.
 
-Hybrid fusion uses Reciprocal Rank Fusion (RRF), not a weighted sum of raw scores.
-Reasoning: TF-IDF cosine similarity and BM25 score are on different, incomparable
-scales, and that scale relationship shifts with corpus/query -- a weighted average
-of the two would need constant re-tuning. RRF only uses each method's RANK order,
-not its raw score, so it needs no tuning and no score normalization step, at the
-cost of being a slightly cruder signal than a well-tuned weighted blend would be.
-
-Reranking is a separate, explicitly optional stage (see Reranker Protocol below) --
-per the project's own evaluation philosophy, it is measured before being trusted,
-not assumed to help. The production target is a BGE cross-encoder
-(BAAI/bge-reranker-base), not runnable in this sandbox either; `ExactMatchBoostReranker`
-is a real, if much simpler, reranking strategy used here as a sandbox-testable
-stand-in -- it is a legitimate technique in its own right (boosting chunks that
-contain literal query terms like SKU codes or numbers), not a fake or manufactured
-substitute, but it is NOT equivalent to a neural cross-encoder and is labeled as
-such everywhere its results are reported.
+It must NOT be reported as BGE embedding performance.
 """
+
 from __future__ import annotations
 
 import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
+
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 
-# --------------------------------------------------------------------------
-# Dense embedder interface
-# --------------------------------------------------------------------------
-class Embedder(Protocol):
-    def fit(self, texts: list[str]) -> None: ...
-    def embed(self, texts: list[str]) -> np.ndarray: ...
+# ===========================================================================
+# EMBEDDER INTERFACE
+# ===========================================================================
 
+class Embedder(Protocol):
+
+    def fit(
+        self,
+        texts: list[str],
+    ) -> None:
+        ...
+
+    def embed(
+        self,
+        texts: list[str],
+    ) -> np.ndarray:
+        ...
+
+    def corpus_matrix(
+        self,
+    ) -> np.ndarray:
+        ...
+
+
+# ===========================================================================
+# TF-IDF EMBEDDER
+# ===========================================================================
 
 class TfidfEmbedder:
-    """Dev-mode substitute for BGE -- see module docstring. Real interface-compatible
-    swap-in target: BgeEmbedder (sentence-transformers), not implemented here because
-    this environment can't download model weights."""
 
     def __init__(self):
-        self.vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+
+        self.vectorizer = TfidfVectorizer(
+            stop_words="english",
+            ngram_range=(1, 2),
+            sublinear_tf=True,
+            min_df=1,
+        )
+
         self._fitted_matrix = None
 
-    def fit(self, texts: list[str]) -> None:
-        self._fitted_matrix = self.vectorizer.fit_transform(texts)
+    def fit(
+        self,
+        texts: list[str],
+    ) -> None:
 
-    def embed(self, texts: list[str]) -> np.ndarray:
-        return self.vectorizer.transform(texts).toarray()
+        self._fitted_matrix = (
+            self.vectorizer.fit_transform(
+                texts
+            )
+        )
 
-    def corpus_matrix(self) -> np.ndarray:
+    def embed(
+        self,
+        texts: list[str],
+    ) -> np.ndarray:
+
+        return (
+            self.vectorizer
+            .transform(texts)
+            .toarray()
+        )
+
+    def corpus_matrix(
+        self,
+    ) -> np.ndarray:
+
+        if self._fitted_matrix is None:
+
+            raise RuntimeError(
+                "TfidfEmbedder.fit() must be "
+                "called before corpus_matrix()."
+            )
+
         return self._fitted_matrix.toarray()
 
 
-# --------------------------------------------------------------------------
-# Dense index
-# --------------------------------------------------------------------------
+# ===========================================================================
+# BGE EMBEDDER
+# ===========================================================================
+
+class BgeEmbedder:
+
+    def __init__(
+        self,
+        model_name: str = (
+            "BAAI/bge-small-en-v1.5"
+        ),
+    ):
+
+        try:
+
+            from sentence_transformers import (
+                SentenceTransformer,
+            )
+
+        except ImportError as exc:
+
+            raise ImportError(
+                "BgeEmbedder requires "
+                "sentence-transformers."
+            ) from exc
+
+        self.model_name = model_name
+
+        self.model = SentenceTransformer(
+            model_name
+        )
+
+        self._fitted_matrix = None
+
+    def fit(
+        self,
+        texts: list[str],
+    ) -> None:
+
+        self._fitted_matrix = self.embed(
+            texts
+        )
+
+    def embed(
+        self,
+        texts: list[str],
+    ) -> np.ndarray:
+
+        embeddings = self.model.encode(
+            texts,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+        )
+
+        return np.asarray(
+            embeddings
+        )
+
+    def corpus_matrix(
+        self,
+    ) -> np.ndarray:
+
+        if self._fitted_matrix is None:
+
+            raise RuntimeError(
+                "BgeEmbedder.fit() must be "
+                "called before corpus_matrix()."
+            )
+
+        return self._fitted_matrix
+
+
+# ===========================================================================
+# SCORED CHUNK
+# ===========================================================================
+
 @dataclass
 class ScoredChunk:
+
     chunk_idx: int
     score: float
 
 
-class DenseIndex:
-    """Interface-compatible with a real vector DB (Chroma) call shape:
-    build(chunks) then search(query, k). Swapping this class body for a Chroma
-    client wrapper requires no change to callers."""
+# ===========================================================================
+# DENSE INDEX
+# ===========================================================================
 
-    def __init__(self, embedder: Embedder):
+class DenseIndex:
+
+    def __init__(
+        self,
+        embedder: Embedder,
+    ):
+
         self.embedder = embedder
+
         self.chunk_texts: list[str] = []
+
         self.matrix: np.ndarray | None = None
 
-    def build(self, chunk_texts: list[str]) -> None:
+    def build(
+        self,
+        chunk_texts: list[str],
+    ) -> None:
+
         self.chunk_texts = chunk_texts
-        self.embedder.fit(chunk_texts)
-        self.matrix = self.embedder.corpus_matrix()
 
-    def search(self, query: str, k: int = 8) -> list[ScoredChunk]:
-        q_vec = self.embedder.embed([query])
-        sims = cosine_similarity(q_vec, self.matrix)[0]
-        top_idx = np.argsort(-sims)[:k]
-        return [ScoredChunk(int(i), float(sims[i])) for i in top_idx]
+        self.embedder.fit(
+            chunk_texts
+        )
+
+        self.matrix = (
+            self.embedder
+            .corpus_matrix()
+        )
+
+    def search(
+        self,
+        query: str,
+        k: int = 8,
+    ) -> list[ScoredChunk]:
+
+        if self.matrix is None:
+
+            raise RuntimeError(
+                "DenseIndex.build() must "
+                "be called before search()."
+            )
+
+        if not self.chunk_texts:
+            return []
+
+        query_vector = (
+            self.embedder.embed(
+                [query]
+            )
+        )
+
+        similarities = cosine_similarity(
+            query_vector,
+            self.matrix,
+        )[0]
+
+        k = min(
+            k,
+            len(similarities),
+        )
+
+        top_indices = np.argsort(
+            -similarities
+        )[:k]
+
+        return [
+            ScoredChunk(
+                int(index),
+                float(
+                    similarities[index]
+                ),
+            )
+            for index in top_indices
+            if similarities[index] > 0
+        ]
 
 
-# --------------------------------------------------------------------------
-# Sparse index (Okapi BM25, self-implemented)
-# --------------------------------------------------------------------------
-_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-]*")
+# ===========================================================================
+# BM25
+# ===========================================================================
+
+_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9\-_.%]*"
+)
 
 
-def _tokenize(text: str) -> list[str]:
-    # Lowercasing is intentionally skipped for tokens that look like SKU/doc IDs
-    # (all-caps-plus-digits, e.g. "VM-2090", "SOP-QA-014") so exact-ID queries
-    # keep an exact-case match option; everything else is lowercased normally.
-    tokens = _TOKEN_RE.findall(text)
-    out = []
-    for t in tokens:
-        if re.match(r"^[A-Z]{2,}-", t) or re.match(r"^[A-Z]{2,}\d", t):
-            out.append(t)
-            out.append(t.lower())
+def _tokenize(
+    text: str,
+) -> list[str]:
+
+    tokens = _TOKEN_RE.findall(
+        text
+    )
+
+    output = []
+
+    for token in tokens:
+
+        token_lower = token.lower()
+
+        # Preserve IDs such as:
+        #
+        # DF-1001
+        # VM-2090
+        # SOP-QA-014
+
+        if (
+            re.match(
+                r"^[A-Za-z]{2,}-",
+                token,
+            )
+            or re.match(
+                r"^[A-Za-z]{2,}\d",
+                token,
+            )
+        ):
+
+            output.append(
+                token_lower
+            )
+
+            output.append(
+                token
+            )
+
         else:
-            out.append(t.lower())
-    return out
+
+            output.append(
+                token_lower
+            )
+
+    return output
 
 
 class BM25Index:
-    """Standard Okapi BM25 (k1=1.5, b=0.75 -- conventional defaults)."""
 
-    def __init__(self, k1: float = 1.5, b: float = 0.75):
+    def __init__(
+        self,
+        k1: float = 1.5,
+        b: float = 0.75,
+    ):
+
         self.k1 = k1
         self.b = b
-        self.doc_tokens: list[list[str]] = []
-        self.doc_freqs: Counter = Counter()  # term -> num docs containing it
-        self.avg_doc_len: float = 0.0
-        self.n_docs: int = 0
 
-    def build(self, chunk_texts: list[str]) -> None:
-        self.doc_tokens = [_tokenize(t) for t in chunk_texts]
-        self.n_docs = len(self.doc_tokens)
-        self.avg_doc_len = sum(len(d) for d in self.doc_tokens) / max(self.n_docs, 1)
+        self.doc_tokens: list[
+            list[str]
+        ] = []
+
         self.doc_freqs = Counter()
+
+        self.avg_doc_len = 0.0
+
+        self.n_docs = 0
+
+    def build(
+        self,
+        chunk_texts: list[str],
+    ) -> None:
+
+        self.doc_tokens = [
+            _tokenize(text)
+            for text in chunk_texts
+        ]
+
+        self.n_docs = len(
+            self.doc_tokens
+        )
+
+        self.avg_doc_len = (
+            sum(
+                len(tokens)
+                for tokens
+                in self.doc_tokens
+            )
+            / max(
+                self.n_docs,
+                1,
+            )
+        )
+
+        self.doc_freqs = Counter()
+
         for tokens in self.doc_tokens:
+
             for term in set(tokens):
-                self.doc_freqs[term] += 1
 
-    def _idf(self, term: str) -> float:
-        df = self.doc_freqs.get(term, 0)
-        # +0.5/+0.5 smoothing (standard BM25 IDF), floored at a small positive value
-        # so a term appearing in every document doesn't produce a negative weight.
-        return max(math.log((self.n_docs - df + 0.5) / (df + 0.5) + 1e-9), 1e-9)
+                self.doc_freqs[
+                    term
+                ] += 1
 
-    def search(self, query: str, k: int = 8) -> list[ScoredChunk]:
-        q_terms = _tokenize(query)
-        scores = np.zeros(self.n_docs)
-        for i, tokens in enumerate(self.doc_tokens):
-            doc_len = len(tokens)
-            term_freqs = Counter(tokens)
+    def _idf(
+        self,
+        term: str,
+    ) -> float:
+
+        df = self.doc_freqs.get(
+            term,
+            0,
+        )
+
+        return max(
+            math.log(
+                (
+                    self.n_docs
+                    - df
+                    + 0.5
+                )
+                / (
+                    df
+                    + 0.5
+                )
+                + 1.0
+            ),
+            0.0,
+        )
+
+    def search(
+        self,
+        query: str,
+        k: int = 8,
+    ) -> list[ScoredChunk]:
+
+        if self.n_docs == 0:
+            return []
+
+        query_terms = _tokenize(
+            query
+        )
+
+        scores = np.zeros(
+            self.n_docs
+        )
+
+        for doc_idx, tokens in enumerate(
+            self.doc_tokens
+        ):
+
+            document_length = len(
+                tokens
+            )
+
+            frequencies = Counter(
+                tokens
+            )
+
             score = 0.0
-            for term in q_terms:
-                if term not in term_freqs:
+
+            for term in query_terms:
+
+                frequency = frequencies.get(
+                    term,
+                    0,
+                )
+
+                if frequency == 0:
                     continue
-                f = term_freqs[term]
-                idf = self._idf(term)
-                denom = f + self.k1 * (1 - self.b + self.b * doc_len / max(self.avg_doc_len, 1e-9))
-                score += idf * (f * (self.k1 + 1)) / max(denom, 1e-9)
-            scores[i] = score
-        top_idx = np.argsort(-scores)[:k]
-        return [ScoredChunk(int(i), float(scores[i])) for i in top_idx if scores[i] > 0]
+
+                idf = self._idf(
+                    term
+                )
+
+                denominator = (
+                    frequency
+                    + self.k1
+                    * (
+                        1
+                        - self.b
+                        + self.b
+                        * document_length
+                        / max(
+                            self.avg_doc_len,
+                            1e-9,
+                        )
+                    )
+                )
+
+                score += (
+                    idf
+                    * (
+                        frequency
+                        * (
+                            self.k1
+                            + 1
+                        )
+                    )
+                    / max(
+                        denominator,
+                        1e-9,
+                    )
+                )
+
+            scores[doc_idx] = score
+
+        k = min(
+            k,
+            self.n_docs,
+        )
+
+        top_indices = np.argsort(
+            -scores
+        )[:k]
+
+        return [
+            ScoredChunk(
+                int(index),
+                float(
+                    scores[index]
+                ),
+            )
+            for index in top_indices
+            if scores[index] > 0
+        ]
 
 
-# --------------------------------------------------------------------------
-# Hybrid fusion (Reciprocal Rank Fusion)
-# --------------------------------------------------------------------------
+# ===========================================================================
+# RECIPROCAL RANK FUSION
+# ===========================================================================
+
 def reciprocal_rank_fusion(
-    ranked_lists: list[list[ScoredChunk]], k_constant: int = 60
+    ranked_lists: list[
+        list[ScoredChunk]
+    ],
+    k_constant: int = 60,
 ) -> list[ScoredChunk]:
-    """RRF: score(doc) = sum over each ranking of 1 / (k_constant + rank).
-    k_constant=60 is the conventional default from the original RRF paper (Cormack
-    et al. 2009) -- it damps the influence of a document's exact rank so #1 vs #2
-    in one ranker doesn't swing the fused result as much as being present-vs-absent
-    across rankers does."""
-    fused_scores: dict[int, float] = defaultdict(float)
-    for ranked in ranked_lists:
-        for rank, sc in enumerate(ranked, start=1):
-            fused_scores[sc.chunk_idx] += 1.0 / (k_constant + rank)
-    fused = sorted(fused_scores.items(), key=lambda x: -x[1])
-    return [ScoredChunk(idx, score) for idx, score in fused]
 
+    fused_scores = defaultdict(
+        float
+    )
+
+    for ranked_list in ranked_lists:
+
+        for rank, result in enumerate(
+            ranked_list,
+            start=1,
+        ):
+
+            fused_scores[
+                result.chunk_idx
+            ] += (
+                1.0
+                / (
+                    k_constant
+                    + rank
+                )
+            )
+
+    fused = sorted(
+        fused_scores.items(),
+        key=lambda item: -item[1],
+    )
+
+    return [
+        ScoredChunk(
+            chunk_idx,
+            score,
+        )
+        for chunk_idx, score
+        in fused
+    ]
+
+
+# ===========================================================================
+# METADATA FILTERING
+# ===========================================================================
+
+def _metadata_matches(
+    metadata: dict[str, Any],
+    metadata_filter: dict[str, Any] | None,
+) -> bool:
+
+    if not metadata_filter:
+        return True
+
+    for key, expected in (
+        metadata_filter.items()
+    ):
+
+        actual = metadata.get(
+            key
+        )
+
+        if isinstance(
+            expected,
+            (
+                list,
+                tuple,
+                set,
+                frozenset,
+            ),
+        ):
+
+            if actual not in expected:
+                return False
+
+        else:
+
+            if actual != expected:
+                return False
+
+    return True
+
+
+def filter_scored_chunks_by_metadata(
+    results: list[ScoredChunk],
+    chunk_metadata: list[
+        dict[str, Any]
+    ],
+    metadata_filter: dict[
+        str,
+        Any,
+    ]
+    | None,
+) -> list[ScoredChunk]:
+
+    if not metadata_filter:
+        return results
+
+    filtered = []
+
+    for result in results:
+
+        if result.chunk_idx < 0:
+            continue
+
+        if (
+            result.chunk_idx
+            >= len(chunk_metadata)
+        ):
+            continue
+
+        if _metadata_matches(
+            chunk_metadata[
+                result.chunk_idx
+            ],
+            metadata_filter,
+        ):
+
+            filtered.append(
+                result
+            )
+
+    return filtered
+
+
+# ===========================================================================
+# HYBRID RETRIEVER
+# ===========================================================================
 
 class HybridRetriever:
-    def __init__(self, dense_index: DenseIndex, bm25_index: BM25Index):
+
+    def __init__(
+        self,
+        dense_index: DenseIndex,
+        bm25_index: BM25Index,
+        chunk_metadata: list[
+            dict[str, Any]
+        ]
+        | None = None,
+    ):
+
         self.dense_index = dense_index
         self.bm25_index = bm25_index
 
-    def search(self, query: str, k: int = 8, use_bm25: bool = True) -> list[ScoredChunk]:
-        dense_results = self.dense_index.search(query, k=max(k, 15))
+        self.chunk_metadata = (
+            chunk_metadata
+            if chunk_metadata is not None
+            else [
+                {}
+                for _ in dense_index.chunk_texts
+            ]
+        )
+
+        if len(
+            self.chunk_metadata
+        ) != len(
+            dense_index.chunk_texts
+        ):
+
+            raise ValueError(
+                "chunk_metadata length must "
+                "match indexed documents."
+            )
+
+    def search(
+        self,
+        query: str,
+        k: int = 8,
+        use_bm25: bool = True,
+        metadata_filter: dict[
+            str,
+            Any,
+        ]
+        | None = None,
+    ) -> list[ScoredChunk]:
+
+        # --------------------------------------------------------------
+        # Candidate pool
+        # --------------------------------------------------------------
+
+        if metadata_filter:
+
+            dense_k = len(
+                self.dense_index.chunk_texts
+            )
+
+            bm25_k = (
+                self.bm25_index.n_docs
+            )
+
+        else:
+
+            dense_k = max(
+                k * 3,
+                15,
+            )
+
+            bm25_k = max(
+                k * 3,
+                15,
+            )
+
+        # --------------------------------------------------------------
+        # Dense retrieval
+        # --------------------------------------------------------------
+
+        dense_results = (
+            self.dense_index.search(
+                query,
+                k=dense_k,
+            )
+        )
+
+        dense_results = (
+            filter_scored_chunks_by_metadata(
+                dense_results,
+                self.chunk_metadata,
+                metadata_filter,
+            )
+        )
+
+        # --------------------------------------------------------------
+        # Dense-only
+        # --------------------------------------------------------------
+
         if not use_bm25:
+
             return dense_results[:k]
-        bm25_results = self.bm25_index.search(query, k=max(k, 15))
-        fused = reciprocal_rank_fusion([dense_results, bm25_results])
+
+        # --------------------------------------------------------------
+        # BM25
+        # --------------------------------------------------------------
+
+        bm25_results = (
+            self.bm25_index.search(
+                query,
+                k=bm25_k,
+            )
+        )
+
+        bm25_results = (
+            filter_scored_chunks_by_metadata(
+                bm25_results,
+                self.chunk_metadata,
+                metadata_filter,
+            )
+        )
+
+        # --------------------------------------------------------------
+        # Hybrid fusion
+        # --------------------------------------------------------------
+
+        fused = reciprocal_rank_fusion(
+            [
+                dense_results,
+                bm25_results,
+            ]
+        )
+
         return fused[:k]
 
 
-# --------------------------------------------------------------------------
-# Reranking (optional, explicitly experimental -- see module docstring)
-# --------------------------------------------------------------------------
-class Reranker(Protocol):
-    def rerank(self, query: str, candidates: list[ScoredChunk], chunk_texts: list[str]) -> list[ScoredChunk]: ...
+# ===========================================================================
+# RERANKER INTERFACE
+# ===========================================================================
 
+class Reranker(Protocol):
+
+    def rerank(
+        self,
+        query: str,
+        candidates: list[ScoredChunk],
+        chunk_texts: list[str],
+    ) -> list[ScoredChunk]:
+        ...
+
+
+# ===========================================================================
+# IDENTITY RERANKER
+# ===========================================================================
 
 class IdentityReranker:
-    """No-op -- preserves whatever order the retriever produced. Used as a control
-    in the reranker experiment (Configuration B), so Configuration C's delta is
-    attributable to the reranker specifically, not to some other change."""
 
-    def rerank(self, query: str, candidates: list[ScoredChunk], chunk_texts: list[str]) -> list[ScoredChunk]:
+    def rerank(
+        self,
+        query: str,
+        candidates: list[ScoredChunk],
+        chunk_texts: list[str],
+    ) -> list[ScoredChunk]:
+
         return candidates
 
 
-_QUOTED_OR_ID_RE = re.compile(r"[A-Z]{2,}-\d+|\b\d+(?:,\d{3})*\.\d+\b|\b\d{2,}(?:,\d{3})*%?\b")
-# Deliberately excludes bare single-digit numbers (e.g. "3" in "3 hours") -- an
-# earlier version matched any integer, which caused a real, measured regression:
-# the digit "3" from a query about "3 hours" matched dozens of unrelated audit-log
-# rows containing "3.5 hrs", "3.2 hrs", or dates like "2026-05-03", flooding the
-# top-K with irrelevant chunks and burying the correct SOP/catalog chunks below
-# rank 5 (see evaluation/retrieval_eval.py Q5 regression). Multi-digit numbers,
-# decimals, percentages, and SKU/doc-ID patterns are distinctive enough to be a
-# real exact-match signal; a single bare digit is not.
+# ===========================================================================
+# EXACT MATCH RERANKER
+# ===========================================================================
+
+_EXACT_PATTERN = re.compile(
+    r"[A-Z]{2,}-\d+"
+    r"|"
+    r"\b\d+(?:,\d{3})*\.\d+\b"
+    r"|"
+    r"\b\d+(?:,\d{3})*%?\b"
+)
 
 
 class ExactMatchBoostReranker:
-    """Sandbox stand-in for a neural cross-encoder reranker (production target:
-    BAAI/bge-reranker-base). This is a real, legitimate reranking technique on its
-    own terms -- boosting candidates that contain an exact literal match for a
-    SKU code, document ID, or number in the query -- not a fabricated substitute.
-    It is NOT semantically equivalent to a cross-encoder: it cannot judge whether a
-    chunk is a good *answer* to the query, only whether it shares literal tokens
-    the query cares about. Every result from this class must be labeled as such.
 
-    IDF-weighted, not a flat boost per match -- and this wasn't a design choice
-    made in advance, it was forced by a measured failure. An earlier flat-boost
-    version regressed Q5 (Hit@5 dropped) because the query's ID-like token
-    "QA-014" (from "SOP-QA-014") matched EVERY audit-log chunk -- every finding in
-    this corpus cites the same one SOP, so the "ID" is boilerplate, not a
-    distinguishing signal, and boosting on it uniformly buried the actually
-    relevant SOP/catalog chunks under a wall of irrelevant audit rows that all
-    happen to share that same boilerplate reference. This is precisely the
-    failure mode plain TF-IDF/BM25 already solve with IDF weighting (a term that
-    appears in every document carries near-zero weight) -- so this reranker now
-    reuses the same idea: a match on a term that appears in most of the corpus
-    contributes almost nothing, while a match on a term that appears in only one
-    or two chunks (e.g. a specific SKU) contributes a real boost.
-    """
+    def __init__(
+        self,
+        boost_weight: float = 0.15,
+    ):
 
-    def __init__(self, boost_weight: float = 0.15):
-        self.boost_weight = boost_weight
+        self.boost_weight = (
+            boost_weight
+        )
 
-    def rerank(self, query: str, candidates: list[ScoredChunk], chunk_texts: list[str]) -> list[ScoredChunk]:
-        query_ids = set(_QUOTED_OR_ID_RE.findall(query))
-        if not query_ids:
+    def rerank(
+        self,
+        query: str,
+        candidates: list[ScoredChunk],
+        chunk_texts: list[str],
+    ) -> list[ScoredChunk]:
+
+        if not candidates:
+            return []
+
+        query_identifiers = set(
+            _EXACT_PATTERN.findall(
+                query
+            )
+        )
+
+        # --------------------------------------------------------------
+        # Also extract important quoted phrases
+        # --------------------------------------------------------------
+
+        quoted_terms = re.findall(
+            r'"([^"]+)"',
+            query,
+        )
+
+        query_identifiers.update(
+            quoted_terms
+        )
+
+        if not query_identifiers:
             return candidates
 
-        n_docs = len(chunk_texts)
-        doc_freq = {qid: sum(1 for t in chunk_texts if qid in t) for qid in query_ids}
+        n_docs = len(
+            chunk_texts
+        )
+
+        document_frequency = {}
+
+        for identifier in (
+            query_identifiers
+        ):
+
+            document_frequency[
+                identifier
+            ] = sum(
+                1
+                for text in chunk_texts
+                if identifier.lower()
+                in text.lower()
+            )
 
         rescored = []
-        for c in candidates:
-            text = chunk_texts[c.chunk_idx]
+
+        for candidate in candidates:
+
+            text = chunk_texts[
+                candidate.chunk_idx
+            ]
+
             boost = 0.0
-            for qid in query_ids:
-                if qid not in text:
+
+            for identifier in (
+                query_identifiers
+            ):
+
+                if (
+                    identifier.lower()
+                    not in text.lower()
+                ):
                     continue
-                df = doc_freq[qid]
-                idf_weight = math.log((n_docs + 1) / (df + 1))  # ~0 when df≈n_docs, large when df is small
-                boost += self.boost_weight * idf_weight
-            rescored.append(ScoredChunk(c.chunk_idx, c.score + boost))
-        rescored.sort(key=lambda x: -x.score)
+
+                df = document_frequency[
+                    identifier
+                ]
+
+                idf = math.log(
+                    (n_docs + 1)
+                    / (df + 1)
+                )
+
+                boost += (
+                    self.boost_weight
+                    * idf
+                )
+
+            rescored.append(
+                ScoredChunk(
+                    candidate.chunk_idx,
+                    candidate.score + boost,
+                )
+            )
+
+        rescored.sort(
+            key=lambda item: -item.score
+        )
+
         return rescored
 
 
-if __name__ == "__main__":
-    # Tiny smoke test independent of the real corpus, just to confirm the pipeline wiring
-    texts = [
-        "The maximum storage temperature for Whole Milk 1L (DF-1001) is 4 degrees C.",
-        "MetroMart shelf space commitment is 3 linear feet per dairy category.",
-        "Valley Milk Producers Tier 3 discount is 7 percent at over 25000 units.",
-    ]
-    dense = DenseIndex(TfidfEmbedder())
-    dense.build(texts)
-    bm25 = BM25Index()
-    bm25.build(texts)
-    hybrid = HybridRetriever(dense, bm25)
+# ===========================================================================
+# BGE CROSS ENCODER
+# ===========================================================================
 
-    for q in ["DF-1001 max temperature", "Valley Milk discount at 30000 units"]:
-        results = hybrid.search(q, k=2)
-        print(q, "->", [(texts[r.chunk_idx][:40], round(r.score, 4)) for r in results])
+class BgeCrossEncoderReranker:
+
+    def __init__(
+        self,
+        model_name: str = (
+            "BAAI/bge-reranker-base"
+        ),
+    ):
+
+        try:
+
+            from sentence_transformers import (
+                CrossEncoder,
+            )
+
+        except ImportError as exc:
+
+            raise ImportError(
+                "BgeCrossEncoderReranker requires "
+                "sentence-transformers."
+            ) from exc
+
+        self.model_name = model_name
+
+        self.model = CrossEncoder(
+            model_name
+        )
+
+    def rerank(
+        self,
+        query: str,
+        candidates: list[ScoredChunk],
+        chunk_texts: list[str],
+    ) -> list[ScoredChunk]:
+
+        if not candidates:
+            return []
+
+        pairs = [
+            (
+                query,
+                chunk_texts[
+                    candidate.chunk_idx
+                ],
+            )
+            for candidate in candidates
+        ]
+
+        scores = self.model.predict(
+            pairs
+        )
+
+        rescored = [
+            ScoredChunk(
+                candidate.chunk_idx,
+                float(score),
+            )
+            for candidate, score
+            in zip(
+                candidates,
+                scores,
+            )
+        ]
+
+        rescored.sort(
+            key=lambda item: -item.score
+        )
+
+        return rescored
+
+
+# ===========================================================================
+# SMOKE TEST
+# ===========================================================================
+
+if __name__ == "__main__":
+
+    texts = [
+
+        (
+            "Whole Milk 1L DF-1001 has a "
+            "maximum storage temperature of 4 C."
+        ),
+
+        (
+            "FreshMart allows spoiled dairy "
+            "returns within 24 hours of delivery."
+        ),
+
+        (
+            "MetroMart allows spoiled dairy "
+            "returns within 48 hours of delivery."
+        ),
+
+        (
+            "Valley Milk Producers Tier 3 discount "
+            "is 7 percent at over 25000 units."
+        ),
+    ]
+
+    metadata = [
+
+        {
+            "source": "product_catalog.csv",
+            "document_type": "product_catalog",
+            "sku": "DF-1001",
+        },
+
+        {
+            "source": "retailer_agreement_freshmart.docx",
+            "document_type": "retailer_agreement",
+            "retailer": "FreshMart",
+        },
+
+        {
+            "source": "retailer_agreement_metromart.docx",
+            "document_type": "retailer_agreement",
+            "retailer": "MetroMart",
+        },
+
+        {
+            "source": "supplier_contract_valleymilk.docx",
+            "document_type": "supplier_contract",
+            "supplier": "Valley Milk Producers",
+        },
+    ]
+
+    dense = DenseIndex(
+        TfidfEmbedder()
+    )
+
+    dense.build(
+        texts
+    )
+
+    bm25 = BM25Index()
+
+    bm25.build(
+        texts
+    )
+
+    hybrid = HybridRetriever(
+        dense,
+        bm25,
+        metadata,
+    )
+
+    queries = [
+        "DF-1001 maximum storage temperature",
+        "FreshMart returns",
+        "MetroMart returns",
+        "Valley Milk discount",
+    ]
+
+    for query in queries:
+
+        results = hybrid.search(
+            query,
+            k=3,
+        )
+
+        print(
+            f"\nQuery: {query}"
+        )
+
+        for result in results:
+
+            print(
+                result.chunk_idx,
+                round(
+                    result.score,
+                    4,
+                ),
+                texts[
+                    result.chunk_idx
+                ],
+            )

@@ -58,6 +58,26 @@ def _clean_cell(cell: str | None) -> str:
     return text
 
 
+def _normalize_prose(text: str) -> str:
+    """pdfplumber's page.extract_text() inserts a literal '\\n' at every
+    rendered line, including mid-sentence line wraps (e.g. "...Mozzarella
+    Shredded\\n250g), both sourced..."). _clean_cell (above) already
+    collapses this inside table cells; prose section/preamble text needs
+    the same treatment, or a downstream sentence splitter that treats
+    '\\n' as a boundary (generation.py's _split_sentences does exactly
+    this) silently snaps a single sentence into two fragments -- which is
+    the direct cause of answers like "250g), both sourced from Valley
+    Milk Producers..." showing up as if it were a standalone fact.
+    Blank-line paragraph breaks (double newline) are preserved as such;
+    only single mid-paragraph line wraps are collapsed to a space.
+    """
+    if not text:
+        return text
+    paragraphs = re.split(r"\n\s*\n", text)
+    normalized = [re.sub(r"\s+", " ", p).strip() for p in paragraphs]
+    return "\n\n".join(p for p in normalized if p)
+
+
 def _find_heading_lines(page) -> list[tuple[float, str]]:
     r"""Detect true section headings using font size/weight, not text pattern-matching.
 
@@ -119,6 +139,7 @@ def parse_audit_pdf(path: str | Path) -> list[Chunk]:
 
             preamble_text = preamble_text.strip()
             if preamble_text:
+                preamble_text = _normalize_prose(preamble_text)
                 chunks.append(Chunk(
                     text=f"[{path.stem}] Page {page_num} Header\n\n{preamble_text}",
                     metadata={"source": path.name, "document_type": "audit_report",
@@ -129,6 +150,7 @@ def parse_audit_pdf(path: str | Path) -> list[Chunk]:
                 if "Quality Hold & Discard Log" in heading:
                     continue  # handled row-by-row from the extracted table below
                 if body:
+                    body = _normalize_prose(body)
                     chunks.append(Chunk(
                         text=f"[{path.stem}] Page {page_num} Section: {heading}\n\n{body}",
                         metadata={"source": path.name, "document_type": "audit_report",
@@ -168,12 +190,23 @@ def parse_audit_pdf(path: str | Path) -> list[Chunk]:
                     ))
     return chunks
 
-
 if __name__ == "__main__":
-    chunks = parse_audit_pdf("../../data/raw/quality_audit_report_q2_2026.pdf")
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+    pdf_path = PROJECT_ROOT / "data" / "raw" / "quality_audit_report_q2_2026.pdf"
+
+    chunks = parse_audit_pdf(pdf_path)
+
     print(f"Parsed {len(chunks)} chunks from audit PDF\n")
+
     for c in chunks:
-        flag = " [ARTIFACT SUSPECTED]" if c.metadata.get("extraction_artifact_suspected") else ""
+        flag = (
+            " [ARTIFACT SUSPECTED]"
+            if c.metadata.get("extraction_artifact_suspected")
+            else ""
+        )
+
         print(f"--- [{c.metadata['section']}]{flag} ---")
         print(c.text)
         print()
+
+

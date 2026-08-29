@@ -26,12 +26,32 @@ from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+# ---------------------------------------------------------------------------
+# Project root
+# ---------------------------------------------------------------------------
 
-from ground_truth import get_reference_answer, is_known_issue
-from pipeline import RagPipeline
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-DATA_DIR = Path(__file__).parent.parent / "data" / "raw"
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+# ---------------------------------------------------------------------------
+# Project imports
+# ---------------------------------------------------------------------------
+
+from evaluation.ground_truth import (
+    get_reference_answer,
+    is_known_issue,
+)
+
+from src.pipeline import RagPipeline
+
+
+DATA_DIR = (
+    PROJECT_ROOT
+    / "data"
+    / "raw"
+)
 
 
 def main():

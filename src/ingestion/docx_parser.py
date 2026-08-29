@@ -122,20 +122,33 @@ def parse_docx(path: str | Path) -> list[Chunk]:
     flush()
     return chunks
 
-
 if __name__ == "__main__":
-    import sys
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+    DATA_DIR = PROJECT_ROOT / "data" / "raw"
 
     for fname in DOC_TYPE_MAP:
-        chunks = parse_docx(f"../../data/raw/{fname}")
+        chunks = parse_docx(DATA_DIR / fname)
+
         print(f"=== {fname}: {len(chunks)} chunks ===")
+
         for c in chunks:
             print(f"  [{c.metadata['section']}] {len(c.text)} chars")
+
         print()
 
-    # Full print of one chunk to sanity-check heading+table cohesion
-    chunks = parse_docx("../../data/raw/supplier_contract_dairyfresh.docx")
-    pricing_chunk = [c for c in chunks if "Pricing" in c.metadata["section"]][0]
-    print("--- Sample: Pricing Tiers chunk (heading + table together) ---")
-    print(pricing_chunk.text)
-    print(pricing_chunk.metadata)
+    chunks = parse_docx(
+        DATA_DIR / "supplier_contract_dairyfresh.docx"
+    )
+
+    pricing_chunks = [
+        c for c in chunks
+        if "Pricing" in c.metadata["section"]
+    ]
+
+    if pricing_chunks:
+        pricing_chunk = pricing_chunks[0]
+
+        print("--- Sample: Pricing Tiers chunk (heading + table together) ---")
+        print(pricing_chunk.text)
+        print(pricing_chunk.metadata)
+

@@ -78,10 +78,15 @@ def parse_product_catalog(path: str | Path) -> list[Chunk]:
             )
     return chunks
 
-
 if __name__ == "__main__":
-    chunks = parse_product_catalog("../../data/raw/product_catalog.csv")
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+    csv_path = PROJECT_ROOT / "data" / "raw" / "product_catalog.csv"
+
+    chunks = parse_product_catalog(csv_path)
+
     print(f"Parsed {len(chunks)} product catalog chunks\n")
-    print(chunks[0].text)
-    print()
-    print(chunks[0].metadata)
+
+    if chunks:
+        print(chunks[0].text)
+        print()
+        print(chunks[0].metadata)
