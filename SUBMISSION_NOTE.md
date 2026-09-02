@@ -49,3 +49,7 @@ streamlit run streamlit_app.py
 The default configuration is intentionally sandbox/offline-safe. For production
 validation, configure a real embedding model and a real LLM provider as
 described in `README.md` and `config.yaml`.
+
+
+## Local LLM
+The application generation provider is configured for Ollama in `config.yaml` and uses the local `qwen3:4b` model. `TemplateLLMClient` remains available only for deterministic test/evaluation use.

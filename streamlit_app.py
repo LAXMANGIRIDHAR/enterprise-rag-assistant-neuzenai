@@ -70,7 +70,7 @@ with st.sidebar:
         """
         **NeuZenAI AI Engineer — RAG Assignment**
 
-        Offline sandbox pipeline:
+        Local RAG pipeline:
 
         1. Query Router
         2. Hybrid Retrieval
@@ -105,15 +105,15 @@ with st.sidebar:
     )
 
     st.write(
-        "🧩 Template evidence synthesis"
+        "🤖 Ollama local LLM generation"
     )
 
     st.divider()
 
     st.caption(
-        "TemplateLLMClient is an offline "
-        "deterministic evidence synthesizer, "
-        "not a real LLM."
+        "Generation is powered by a local Ollama LLM. "
+        "Retrieved evidence is supplied to the model through "
+        "a grounded system prompt."
     )
 
 

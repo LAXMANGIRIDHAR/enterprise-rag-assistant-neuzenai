@@ -2,8 +2,10 @@
 Generation-side evaluation, run against all 20 real questions through the FULL
 pipeline (router -> retrieval -> guardrails -> generation -> guardrails).
 
-USES TemplateLLMClient -- SEE generation.py's docstring. This script measures
-things that don't depend on real natural-language quality:
+USES the configured LLM provider (Ollama by default). This script measures
+functional generation/guardrail properties; it does not by itself provide a
+RAGAS-style semantic quality score.
+
   - Abstention correctness: did Q15/Q16 (the two designed-unanswerable questions)
     actually abstain, and did the 18 answerable questions NOT incorrectly abstain?
   - Numeric grounding: for every answer that contains a number, does it pass
@@ -91,8 +93,8 @@ def main():
     print("=" * 78)
     print(f"GENERATION-SIDE EVALUATION — {len(results_df)} questions, "
           f"{total_time:.2f}s total ({total_time/len(results_df)*1000:.0f}ms/question avg)")
-    print("SANDBOX RUN using TemplateLLMClient (see generation.py) -- not a")
-    print("measure of real answer quality, see module docstring.")
+    print("RUN using the configured LLM provider from config.yaml")
+    print("Default provider: Ollama (see config.yaml and src/generation.py).")
     print("=" * 78)
 
     print("\n--- Abstention correctness ---")
@@ -118,9 +120,9 @@ def main():
     print(f"Mean: {results_df['latency_ms'].mean():.1f}ms  "
           f"Median: {results_df['latency_ms'].median():.1f}ms  "
           f"Max: {results_df['latency_ms'].max():.1f}ms")
-    print("(TF-IDF/BM25 retrieval + TemplateLLMClient -- real BGE embedding + real "
-          "LLM API call will dominate latency in production; this number is not "
-          "representative of production latency.)")
+    print("(Latency includes TF-IDF/BM25 retrieval plus the configured LLM call. "
+          "Ollama latency depends on the local model, hardware, prompt size, "
+          "and generated output length.)")
 
     print("\n--- By category ---")
     cat_summary = results_df.groupby("category").agg(

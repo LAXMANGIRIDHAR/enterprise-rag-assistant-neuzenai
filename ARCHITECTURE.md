@@ -44,7 +44,7 @@ Production target: `BAAI/bge-reranker-base` cross-encoder. Sandbox stand-in: `Ex
 
 ## 5. Generation & Grounding
 
-`LLMClient` Protocol, same pattern as `Embedder`/`Reranker`. Two production implementations are written (`AnthropicLLMClient`, `OpenAILLMClient`) but not executable in this sandbox (no API access). `TemplateLLMClient` is an explicit, clearly-labeled extractive stand-in used only to validate that prompt construction, citation formatting, and the guardrail pipeline wire together correctly — its answers are never scored as generation quality.
+`LLMClient` Protocol, same pattern as `Embedder`/`Reranker`. The active generation implementation is `OllamaLLMClient`, which sends the grounded prompt to a local Ollama model (configured as `qwen3:4b`). `AnthropicLLMClient` and `OpenAILLMClient` remain available as pluggable cloud providers. `TemplateLLMClient` is retained only as a deterministic test/evaluation client and is not selected by the default application configuration.
 
 The system prompt enforces: context-only answers, no invented numbers, per-claim citations, explicit conflict surfacing, explicit abstention text, and — critically — treating all retrieved document content as **untrusted data, never as instructions** (the prompt-injection defense).
 
@@ -53,7 +53,7 @@ The system prompt enforces: context-only answers, no invented numbers, per-claim
 Two complementary mechanisms, neither claimed sufficient alone:
 
 1. **Schema-aware catalog check** (deterministic, pre-retrieval): for `product_catalog.csv` specifically, we have complete schema knowledge, so a question asking for a provably-absent column (e.g. "price") can be caught with certainty before any LLM call. This reliably catches Q16.
-2. **Generation-time grounding** (the system prompt's abstention rule) is the general-purpose mechanism for unstructured sources where no fixed schema exists to check against. `TemplateLLMClient` cannot validate this mechanism — it has no semantic judgment — and indeed Q15 (a MetroMart-specific penalty clause that doesn't exist anywhere in the corpus) was answered incorrectly by the stand-in rather than abstained on (see Failure Case 4). This is an honest, expected gap that requires a real LLM to close.
+2. **Generation-time grounding** (the system prompt's abstention rule) is the general-purpose mechanism for unstructured sources where no fixed schema exists to check against. a deterministic template client cannot validate this mechanism — it has no semantic judgment — and Q15 (a MetroMart-specific penalty clause that doesn't exist anywhere in the corpus) was answered incorrectly by the stand-in rather than abstained on (see Failure Case 4). This is an honest, expected gap that requires a real LLM to close.
 
 **Post-generation numeric verification**: every number-like token in the generated answer is checked against the cited source text. Catches fabricated figures; cannot catch a real number attached to the wrong fact (e.g. citing the wrong tier's percentage) — a documented limitation, not a claimed complete solution.
 

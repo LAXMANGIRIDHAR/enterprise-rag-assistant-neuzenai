@@ -20,12 +20,12 @@ The configuration is intentionally provider-agnostic:
         |
         +--> guardrails
 
-Sandbox defaults:
+Default application configuration:
     TF-IDF
     ExactMatchBoostReranker (disabled by default)
-    TemplateLLMClient
+    Ollama local LLM
 
-Production targets:
+Optional production targets:
     BAAI/bge-small-en-v1.5
     BAAI/bge-reranker-base
     OpenAI / Anthropic
@@ -41,6 +41,7 @@ import yaml
 from src.generation import (
     AnthropicLLMClient,
     LLMClient,
+    OllamaLLMClient,
     OpenAILLMClient,
     TemplateLLMClient,
 )
@@ -282,8 +283,11 @@ def build_llm_client(
 
     Supported providers:
 
+        ollama
+            Local Ollama model.
+
         template
-            Offline deterministic sandbox client.
+            Deterministic offline test client.
 
         openai
             Production OpenAI client.
@@ -300,7 +304,7 @@ def build_llm_client(
     provider = str(
         section.get(
             "provider",
-            "template",
+            "ollama",
         )
     ).lower()
 
@@ -315,6 +319,19 @@ def build_llm_client(
     if provider == "template":
 
         return TemplateLLMClient()
+
+    # ---------------------------------------------------------------
+    # Ollama
+    # ---------------------------------------------------------------
+
+    if provider == "ollama":
+
+        if model:
+            return OllamaLLMClient(
+                model=model
+            )
+
+        return OllamaLLMClient()
 
     # ---------------------------------------------------------------
     # OpenAI
@@ -346,7 +363,7 @@ def build_llm_client(
         "Unsupported LLM provider: "
         f"{provider!r}. "
         "Expected one of: "
-        "'template', 'openai', 'anthropic'."
+        "'ollama', 'template', 'openai', 'anthropic'."
     )
 
 
@@ -568,11 +585,12 @@ def validate_config(
     llm_provider = str(
         llm.get(
             "provider",
-            "template",
+            "ollama",
         )
     ).lower()
 
     if llm_provider not in {
+        "ollama",
         "template",
         "openai",
         "anthropic",
@@ -580,7 +598,7 @@ def validate_config(
 
         errors.append(
             "llm.provider must be "
-            "'template', 'openai', "
+            "'ollama', 'template', 'openai', "
             "or 'anthropic'."
         )
 

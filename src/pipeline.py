@@ -10,12 +10,7 @@ Architecture
                          │
                          ▼
                 ┌─────────────────┐
-                │ Query Classifier│
-                └────────┬────────┘
-                         │
-                         ▼
-                ┌─────────────────┐
-                │ Metadata Filter │
+                │ Schema Guardrail │
                 └────────┬────────┘
                          │
                          ▼
@@ -66,7 +61,7 @@ RRF
 +
 ExactMatchBoostReranker
 +
-TemplateLLMClient
+OllamaLLMClient (configured default)
 
 Production targets
 ------------------
@@ -107,9 +102,9 @@ from src.config import (
 )
 
 from src.generation import (
+    ABSTAIN_TEXT,
     LLMClient,
     RetrievedEvidence,
-    TemplateLLMClient,
     generate_answer,
 )
 
@@ -125,12 +120,6 @@ from src.retrieval import (
     HybridRetriever,
     Reranker,
 )
-
-from src.router import (
-    classify_query,
-    decompose_query,
-)
-
 
 # ============================================================================
 # PATHS
@@ -394,73 +383,12 @@ class RagPipeline:
         )
 
     # =========================================================================
-    # SAFE METADATA FILTER
-    # =========================================================================
-
-    @staticmethod
-    def _safe_metadata_filter(
-        analysis: Any,
-    ) -> dict[str, Any] | None:
-
-        filters: dict[str, Any] = {}
-
-        category = getattr(
-            analysis,
-            "category",
-            "",
-        )
-
-        retailers = getattr(
-            analysis,
-            "retailers",
-            None,
-        )
-
-        skus = getattr(
-            analysis,
-            "skus",
-            None,
-        )
-
-        # -----------------------------------------------------------------
-        # Retailer filtering
-        # -----------------------------------------------------------------
-
-        if (
-            retailers
-            and category in {
-                "lookup",
-                "comparison",
-            }
-        ):
-
-            filters["retailer"] = retailers
-
-        # -----------------------------------------------------------------
-        # SKU filtering
-        # -----------------------------------------------------------------
-
-        if (
-            skus
-            and category == "lookup"
-        ):
-
-            filters["sku"] = skus
-
-        return (
-            filters
-            if filters
-            else None
-        )
-
-    # =========================================================================
     # QUERY TYPE HELPERS
     # =========================================================================
 
     @staticmethod
     def _is_structured_query(
         query: str,
-        analysis: Any,
     ) -> bool:
 
         q = query.lower()
@@ -483,19 +411,23 @@ class RagPipeline:
             "hours",
             "duration",
             "threshold",
+            "percentage",
+            "%",
+            "discount",
+            "penalty",
+            "cap",
+            "tier",
+            "shelf space",
+            "linear feet",
+            "fefo",
+            "expiry",
+            "expiration",
+            "term length",
         }
 
-        return (
-            any(
-                term in q
-                for term in structured_terms
-            )
-            or getattr(
-                analysis,
-                "category",
-                "",
-            )
-            == "tabular"
+        return any(
+            term in q
+            for term in structured_terms
         )
 
     # =========================================================================
@@ -506,7 +438,6 @@ class RagPipeline:
         self,
         ranked_indices: list[int],
         scores: dict[int, float],
-        analysis: Any,
         query: str,
     ) -> list[int]:
 
@@ -520,15 +451,8 @@ class RagPipeline:
         - highly ranked evidence is preferred
         """
 
-        category = getattr(
-            analysis,
-            "category",
-            "",
-        )
-
         structured = self._is_structured_query(
             query,
-            analysis,
         )
 
         selected: list[int] = []
@@ -539,9 +463,6 @@ class RagPipeline:
         # answer may be in a CSV field while related evidence comes from an
         # SOP or audit.
         max_per_source = 3 if structured else 2
-
-        if category == "comparison":
-            max_per_source = 3
 
         # -----------------------------------------------------------------
         # First pass
@@ -606,38 +527,15 @@ class RagPipeline:
     ) -> PipelineResponse:
 
         # =================================================================
-        # 1. QUERY ROUTING
+        # 1. DIRECT QUERY
         # =================================================================
+        # The router has been removed from the active pipeline. Every user
+        # question is sent directly to the hybrid retriever as written.
+        # This avoids router-induced decomposition and metadata-filtering
+        # errors while keeping the retrieval/generation architecture simple.
 
-        analysis = classify_query(
-            query
-        )
-
-        category = getattr(
-            analysis,
-            "category",
-            "lookup",
-        )
-
-        # -----------------------------------------------------------------
-        # Decompose only questions that actually need decomposition.
-        # -----------------------------------------------------------------
-
-        if category in {
-            "comparison",
-            "synthesis",
-        }:
-
-            sub_queries = decompose_query(
-                analysis
-            )
-
-            if not sub_queries:
-                sub_queries = [query]
-
-        else:
-
-            sub_queries = [query]
+        category = "direct"
+        sub_queries = [query]
 
         # =================================================================
         # 2. PRE-RETRIEVAL SCHEMA GUARDRAIL
@@ -654,8 +552,7 @@ class RagPipeline:
             return PipelineResponse(
                 query=query,
                 answer=(
-                    TemplateLLMClient
-                    .ABSTAIN_TEXT
+                    ABSTAIN_TEXT
                 ),
                 category=category,
                 abstained=True,
@@ -665,14 +562,12 @@ class RagPipeline:
         # =================================================================
         # 3. METADATA FILTER
         # =================================================================
+        # Only an explicitly supplied filter is used. No router-derived
+        # metadata filters are applied. This is important for questions
+        # that mention multiple entities but whose answer lives in one
+        # specific document/section.
 
-        effective_filter = (
-            metadata_filter
-            if metadata_filter is not None
-            else self._safe_metadata_filter(
-                analysis
-            )
-        )
+        effective_filter = metadata_filter
 
         # =================================================================
         # 4. RETRIEVAL
@@ -684,11 +579,8 @@ class RagPipeline:
         ] = {}
 
         # Structured questions use a wider pool.
-        structured_query = (
-            self._is_structured_query(
-                query,
-                analysis,
-            )
+        structured_query = self._is_structured_query(
+            query
         )
 
         search_k = (
@@ -752,8 +644,7 @@ class RagPipeline:
             return PipelineResponse(
                 query=query,
                 answer=(
-                    TemplateLLMClient
-                    .ABSTAIN_TEXT
+                    ABSTAIN_TEXT
                 ),
                 category=category,
                 abstained=True,
@@ -781,7 +672,6 @@ class RagPipeline:
         top_indices = self._select_evidence(
             ranked_indices,
             candidate_scores,
-            analysis,
             query,
         )
 
@@ -873,7 +763,7 @@ class RagPipeline:
 
         abstained = (
             generation_result.answer.strip()
-            == TemplateLLMClient.ABSTAIN_TEXT
+            == ABSTAIN_TEXT
         )
 
         # =================================================================

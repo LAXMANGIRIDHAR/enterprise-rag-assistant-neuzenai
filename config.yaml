@@ -1,4 +1,4 @@
-# Central configuration -- swap these to move from sandbox validation to production.
+# Central configuration for the NeuZenAI RAG application.
 
 embedder:
   provider: tfidf          # SANDBOX default. Set to "bge" in production.
@@ -20,10 +20,9 @@ reranker:
   model: BAAI/bge-reranker-base  # used only when provider: bge_cross_encoder
 
 llm:
-  provider: template        # SANDBOX default (src/generation.py: TemplateLLMClient).
-                             # Set to "anthropic" or "openai" in production; requires
-                             # ANTHROPIC_API_KEY or OPENAI_API_KEY in the environment.
-  model: null                # null = use each client's own env-var-configurable default
+  provider: ollama          # Local LLM served by Ollama.
+  model: qwen3:4b            # Model pulled with: ollama pull qwen3:4b
+                             # Ollama default host: http://127.0.0.1:11434
 
 router:
   llm_fallback_enabled: false   # heuristic-only by default; set true + provide an

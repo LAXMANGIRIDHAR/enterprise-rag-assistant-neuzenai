@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from src.pipeline import RagPipeline
 
 app = FastAPI(title="NeuZenAI RAG Assignment", version="0.1.0")
-pipeline = RagPipeline()  # swap llm_client=AnthropicLLMClient() (etc.) for production use
+pipeline = RagPipeline()  # provider/model are selected from config.yaml
 
 
 class AskRequest(BaseModel):

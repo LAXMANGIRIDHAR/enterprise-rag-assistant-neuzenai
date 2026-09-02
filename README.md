@@ -21,7 +21,7 @@ formatting, abstention — works correctly end-to-end against the real corpus.
 | Embeddings | `TfidfEmbedder` (scikit-learn TF-IDF) | `sentence-transformers` + BAAI/bge-small-en-v1.5 |
 | Reranker | `ExactMatchBoostReranker` (IDF-weighted exact-match) | BAAI/bge-reranker-base cross-encoder |
 | Vector store | in-memory numpy matrix | Chroma |
-| LLM | `TemplateLLMClient` (extractive stand-in, **not real NLG**) | Claude (`AnthropicLLMClient`) or GPT (`OpenAILLMClient`) |
+| LLM | `OllamaLLMClient` with local `qwen3:4b` | OpenAI (`OpenAILLMClient`) or Anthropic (`AnthropicLLMClient`) |
 
 **Every number in `EVALUATION_REPORT.md` is labeled sandbox-validation or
 production** — never presented as final production quality. Swapping to
@@ -36,7 +36,7 @@ pip install -r requirements.txt   # sandbox subset installs fine offline-friendl
                                     # production extras (sentence-transformers,
                                     # chromadb, anthropic/openai, fastapi) need internet
 
-# CLI (works today, sandbox mode, no API key needed)
+# CLI (local Ollama mode, no cloud API key needed)
 python src/pipeline.py "What is the maximum storage temperature for Whole Milk 1L (DF-1001)?"
 
 # Run the demo set
@@ -139,7 +139,7 @@ corpus. This was a deliberate decision, not a missing file.
    `evaluation/retrieval_eval.py` unchanged after the config swap.
 2. Abstention correctness for topically-adjacent-but-factually-absent
    questions (like Q15) depends on the real LLM actually following the
-   grounding prompt's rule 6 — `TemplateLLMClient` cannot validate this since
+   grounding prompt's rule 6 — `the deterministic template client cannot validate this since
    it has no semantic judgment at all. This must be re-verified with a real
    LLM before production use.
 3. The prompt-injection test (`tests/test_injection.py`) proves the scanner
